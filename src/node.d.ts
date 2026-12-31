@@ -1,5 +1,5 @@
 // Minimal ambient declarations for the Node globals/modules used by
-// src/index.ts. Kept local so the pinned devDependencies (typescript
+// src/. Kept local so the pinned devDependencies (typescript
 // only) do not need @types/node added.
 interface ImportMeta {
   readonly url: string;
@@ -7,10 +7,24 @@ interface ImportMeta {
 
 declare const process: {
   argv: string[];
+  env: Record<string, string | undefined>;
 };
 
 declare const console: {
   log(...args: unknown[]): void;
+};
+
+declare class URL {
+  constructor(url: string, base?: string);
+  pathname: string;
+}
+
+interface Buffer {
+  toString(encoding?: string): string;
+}
+
+declare const Buffer: {
+  concat(chunks: Buffer[]): Buffer;
 };
 
 declare module "node:url" {
@@ -22,4 +36,39 @@ declare module "node:path" {
     resolve(...segments: string[]): string;
   };
   export default path;
+}
+
+declare module "node:crypto" {
+  export function randomUUID(): string;
+}
+
+declare module "node:http" {
+  export interface IncomingMessage {
+    url?: string;
+    method?: string;
+    on(event: string, listener: (...args: never[]) => void): void;
+  }
+
+  export interface ServerResponse {
+    statusCode: number;
+    headersSent: boolean;
+    setHeader(name: string, value: string): void;
+    end(body?: string): void;
+  }
+
+  export interface ServerAddress {
+    address: string;
+    family: string;
+    port: number;
+  }
+
+  export interface Server {
+    listen(port: number, callback?: () => void): void;
+    address(): ServerAddress | string | null;
+    close(callback?: (err?: Error) => void): void;
+  }
+
+  export function createServer(
+    handler: (req: IncomingMessage, res: ServerResponse) => void,
+  ): Server;
 }
