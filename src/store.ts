@@ -1,4 +1,7 @@
 import { randomUUID } from "node:crypto";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 
 export interface Message {
   id: string;
@@ -14,9 +17,71 @@ export interface MessageStore {
   delete(id: string): boolean;
 }
 
-/** Create an independent in-memory message store. */
-export function createStore(): MessageStore {
-  const messages: Message[] = [];
+/** Default persistence file: `data.json` next to this module (in `src/`). */
+export function defaultDataFile(): string {
+  return join(dirname(fileURLToPath(import.meta.url)), "data.json");
+}
+
+function isMessage(value: unknown): value is Message {
+  if (typeof value !== "object" || value === null) {
+    return false;
+  }
+  const candidate = value as Record<string, unknown>;
+  return (
+    typeof candidate.id === "string" &&
+    candidate.id.length > 0 &&
+    typeof candidate.author === "string" &&
+    typeof candidate.text === "string" &&
+    typeof candidate.createdAt === "string"
+  );
+}
+
+/**
+ * Load persisted messages from `filePath`. A missing, unreadable, or
+ * malformed file (or non-message entries in it) yields an empty store
+ * rather than crashing startup.
+ */
+function load(filePath: string): Message[] {
+  if (!existsSync(filePath)) {
+    return [];
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(readFileSync(filePath, "utf8"));
+  } catch {
+    return [];
+  }
+  if (!Array.isArray(parsed)) {
+    return [];
+  }
+  return parsed
+    .filter(isMessage)
+    .map((message) => ({
+      id: message.id,
+      author: message.author,
+      text: message.text,
+      createdAt: message.createdAt,
+    }));
+}
+
+/**
+ * Create a message store.
+ *
+ * By default the store persists to `data.json` next to this module
+ * (`src/data.json`): saved messages are loaded on creation and the
+ * whole list is rewritten on every mutation, so state survives a
+ * restart. Pass an explicit path to persist elsewhere, or `null` for
+ * an in-memory-only store (e.g. in tests).
+ */
+export function createStore(filePath: string | null = defaultDataFile()): MessageStore {
+  const messages: Message[] = filePath === null ? [] : load(filePath);
+
+  const persist = (): void => {
+    if (filePath === null) {
+      return;
+    }
+    writeFileSync(filePath, `${JSON.stringify(messages, null, 2)}\n`, "utf8");
+  };
 
   return {
     create(author: string, text: string): Message {
@@ -27,6 +92,7 @@ export function createStore(): MessageStore {
         createdAt: new Date().toISOString(),
       };
       messages.push(message);
+      persist();
       return message;
     },
 
@@ -44,10 +110,11 @@ export function createStore(): MessageStore {
         return false;
       }
       messages.splice(index, 1);
+      persist();
       return true;
     },
   };
 }
 
-/** Default shared store, used by the default server instance. */
+/** Default shared store (persisted to `src/data.json`), used by the default server instance. */
 export const store: MessageStore = createStore();
