@@ -17,6 +17,9 @@ declare const console: {
 declare class URL {
   constructor(url: string, base?: string);
   pathname: string;
+  readonly searchParams: {
+    get(name: string): string | null;
+  };
 }
 
 interface Buffer {

@@ -32,6 +32,27 @@ function readBody(req: IncomingMessage): Promise<unknown> {
   });
 }
 
+/**
+ * Parse a `limit`/`offset` query value. Absent returns `{}`; a
+ * non-negative integer string returns `{ value }`; anything else
+ * (negative, fractional, non-numeric, empty) returns `{ invalid: true }`.
+ */
+function parsePaginationValue(
+  raw: string | null,
+): { value?: number; invalid?: boolean } {
+  if (raw === null) {
+    return {};
+  }
+  if (!/^\d+$/.test(raw)) {
+    return { invalid: true };
+  }
+  const value = Number(raw);
+  if (!Number.isSafeInteger(value)) {
+    return { invalid: true };
+  }
+  return { value };
+}
+
 function isNonEmptyString(value: unknown): value is string {
   return typeof value === "string" && value.trim().length > 0;
 }
@@ -56,7 +77,29 @@ export async function handleRequest(
 
   if (pathname === "/messages") {
     if (method === "GET") {
-      sendJson(res, 200, messages.list());
+      const limitParam = parsePaginationValue(url.searchParams.get("limit"));
+      if (limitParam.invalid) {
+        sendJson(res, 400, { error: "limit must be a non-negative integer" });
+        return;
+      }
+      const offsetParam = parsePaginationValue(url.searchParams.get("offset"));
+      if (offsetParam.invalid) {
+        sendJson(res, 400, { error: "offset must be a non-negative integer" });
+        return;
+      }
+      if (limitParam.value === undefined && offsetParam.value === undefined) {
+        sendJson(res, 200, messages.list());
+        return;
+      }
+      const all = messages.list();
+      const offset = offsetParam.value ?? 0;
+      const page =
+        limitParam.value === undefined
+          ? all.slice(offset)
+          : all.slice(offset, offset + limitParam.value);
+      // Keep the bare-array response shape; total count goes in a header.
+      res.setHeader("X-Total-Count", String(all.length));
+      sendJson(res, 200, page);
       return;
     }
     if (method === "POST") {
