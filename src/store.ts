@@ -15,6 +15,13 @@ export interface MessageStore {
   list(): Message[];
   get(id: string): Message | undefined;
   delete(id: string): boolean;
+  /**
+   * Rewrite the persisted file with the current in-memory state.
+   * Mutations already persist synchronously; `flush()` makes the
+   * final write explicit on shutdown so nothing is left unpersisted.
+   * A no-op for in-memory-only stores.
+   */
+  flush(): void;
 }
 
 /** Default persistence file: `data.json` next to this module (in `src/`). */
@@ -112,6 +119,10 @@ export function createStore(filePath: string | null = defaultDataFile()): Messag
       messages.splice(index, 1);
       persist();
       return true;
+    },
+
+    flush(): void {
+      persist();
     },
   };
 }

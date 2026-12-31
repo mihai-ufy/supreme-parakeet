@@ -8,7 +8,14 @@ interface ImportMeta {
 declare const process: {
   argv: string[];
   env: Record<string, string | undefined>;
+  on(signal: NodeJS.Signals, listener: (signal: NodeJS.Signals) => void): void;
+  removeListener(signal: NodeJS.Signals, listener: (signal: NodeJS.Signals) => void): void;
+  exit(code?: number): never;
 };
+
+declare namespace NodeJS {
+  type Signals = "SIGTERM" | "SIGINT" | string;
+}
 
 declare const console: {
   log(...args: unknown[]): void;
@@ -79,9 +86,19 @@ declare module "node:http" {
     listen(port: number, callback?: () => void): void;
     address(): ServerAddress | string | null;
     close(callback?: (err?: Error) => void): void;
+    closeIdleConnections(): void;
+    closeAllConnections(): void;
   }
 
   export function createServer(
     handler: (req: IncomingMessage, res: ServerResponse) => void,
   ): Server;
 }
+
+declare function setTimeout(
+  callback: (...args: never[]) => void,
+  delay?: number,
+  ...args: never[]
+): { unref?: () => void };
+
+declare function clearTimeout(handle: unknown): void;

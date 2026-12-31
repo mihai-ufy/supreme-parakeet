@@ -165,3 +165,91 @@ export function createServer(messages: MessageStore = createStore()): Server {
 
 /** Default server instance (not listening until `.listen()` is called). */
 export const server: Server = createServer(store);
+
+/**
+ * Shut a listening server down gracefully.
+ *
+ * Stops accepting new connections, drains idle keep-alive connections
+ * (and force-closes stragglers after `drainTimeoutMs` so shutdown
+ * cannot hang), flushes the store to its persistence file, and only
+ * then resolves. The first call wins: repeated invocations (e.g. a
+ * second SIGTERM) return the same promise instead of racing `close()`.
+ */
+const shutdownPromises = new WeakMap<Server, Promise<void>>();
+
+export function shutdownServer(
+  serverToClose: Server,
+  messages: MessageStore,
+  drainTimeoutMs = 5000,
+): Promise<void> {
+  if (shutdownPromises.has(serverToClose)) {
+    return shutdownPromises.get(serverToClose)!;
+  }
+  const promise = new Promise<void>((resolve) => {
+    let settled = false;
+    const finish = () => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      clearTimeout(timer);
+      messages.flush();
+      resolve();
+    };
+    const timer = setTimeout(() => {
+      // In-flight requests have had their chance; drop the rest.
+      try {
+        serverToClose.closeAllConnections();
+      } catch {
+        // Not listening / already closed: finish() via close callback.
+      }
+      // If close() never fires, do not hang forever.
+      setTimeout(finish, 100).unref?.();
+    }, drainTimeoutMs);
+    timer.unref?.();
+    try {
+      serverToClose.closeIdleConnections();
+    } catch {
+      // Not listening yet: nothing idle to drain.
+    }
+    serverToClose.close((err) => {
+      if (err) {
+        // Already closed / not running: still flush before exiting.
+        finish();
+        return;
+      }
+      finish();
+    });
+  });
+  shutdownPromises.set(serverToClose, promise);
+  return promise;
+}
+
+/**
+ * Register SIGTERM/SIGINT handlers that gracefully shut `server` down
+ * (stop accepting connections, flush `messages`, then exit with
+ * `exitCode`) and return the registered handler so callers and tests
+ * can invoke it directly or remove it.
+ */
+export function installShutdownHandlers(
+  serverToClose: Server,
+  messages: MessageStore,
+  exitCode = 0,
+  drainTimeoutMs = 5000,
+  exit: (code: number) => void = (code) => process.exit(code),
+): (signal: NodeJS.Signals) => void {
+  let shuttingDown = false;
+  const handler = (signal: NodeJS.Signals): void => {
+    if (shuttingDown) {
+      return;
+    }
+    shuttingDown = true;
+    console.log(`Received ${signal}, shutting down gracefully...`);
+    shutdownServer(serverToClose, messages, drainTimeoutMs)
+      .then(() => exit(exitCode))
+      .catch(() => exit(exitCode));
+  };
+  process.on("SIGTERM", handler);
+  process.on("SIGINT", handler);
+  return handler;
+}
