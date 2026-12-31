@@ -39,6 +39,12 @@ describe("Parakeet Messenger API", () => {
     assert.strictEqual(body.status, "ok");
   });
 
+  it("GET /ping returns 200 { pong: true }", async () => {
+    const res = await fetch(`${baseUrl}/ping`);
+    assert.strictEqual(res.status, 200);
+    assert.deepStrictEqual(await res.json(), { pong: true });
+  });
+
   it("POST /messages creates a message (201)", async () => {
     const res = await postJson("/messages", { author: "Ada", text: "Hello, parakeets!" });
     assert.strictEqual(res.status, 201);
