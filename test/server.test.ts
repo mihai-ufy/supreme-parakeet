@@ -112,6 +112,79 @@ describe("Parakeet Messenger API", () => {
     );
   });
 
+  it("GET /messages paginates with ?limit= and ?offset= and reports X-Total-Count", async () => {
+    // The suite shares one store, so earlier tests may have added
+    // messages: measure the baseline instead of assuming an empty store.
+    const baseline: unknown[] = await (await fetch(`${baseUrl}/messages`)).json();
+    const total = baseline.length + 5;
+
+    const created: { id: string }[] = [];
+    for (let i = 0; i < 5; i++) {
+      const res = await postJson("/messages", { author: `Pager${i}`, text: `page ${i}` });
+      assert.strictEqual(res.status, 201);
+      created.push(await res.json());
+    }
+
+    const firstPage = await fetch(`${baseUrl}/messages?limit=2&offset=${baseline.length}`);
+    assert.strictEqual(firstPage.status, 200);
+    // Total count is the store-wide count, not the page size.
+    assert.strictEqual(firstPage.headers.get("x-total-count"), String(total));
+    const first = await firstPage.json();
+    assert.ok(Array.isArray(first));
+    assert.strictEqual(first.length, 2);
+    assert.strictEqual(first[0].id, created[0].id);
+    assert.strictEqual(first[1].id, created[1].id);
+
+    const secondPage = await fetch(`${baseUrl}/messages?limit=2&offset=${baseline.length + 2}`);
+    const second = await secondPage.json();
+    assert.strictEqual(second.length, 2);
+    assert.strictEqual(second[0].id, created[2].id);
+
+    // limit alone starts at the beginning; offset alone skips.
+    const limitOnly = await (
+      await fetch(`${baseUrl}/messages?limit=1&offset=${baseline.length}`)
+    ).json();
+    assert.strictEqual(limitOnly.length, 1);
+    assert.strictEqual(limitOnly[0].id, created[0].id);
+
+    const offsetOnlyRes = await fetch(`${baseUrl}/messages?offset=${baseline.length + 4}`);
+    assert.strictEqual(offsetOnlyRes.headers.get("x-total-count"), String(total));
+    const offsetOnly = await offsetOnlyRes.json();
+    assert.strictEqual(offsetOnly.length, 1);
+    assert.strictEqual(offsetOnly[0].id, created[4].id);
+
+    // offset past the end is an empty page, not an error.
+    const pastEnd = await fetch(`${baseUrl}/messages?offset=${total + 10}`);
+    assert.strictEqual(pastEnd.status, 200);
+    assert.strictEqual(pastEnd.headers.get("x-total-count"), String(total));
+    assert.deepStrictEqual(await pastEnd.json(), []);
+
+    // No params keeps the unpaginated bare-array response.
+    const plainRes = await fetch(`${baseUrl}/messages`);
+    assert.strictEqual(plainRes.status, 200);
+    assert.ok(Array.isArray(await plainRes.json()));
+  });
+
+  it("GET /messages returns 400 for invalid limit and offset", async () => {
+    const invalidQueries = [
+      "limit=-1",
+      "limit=1.5",
+      "limit=abc",
+      "limit=",
+      "offset=-1",
+      "offset=2.5",
+      "offset=xyz",
+      "offset=",
+      "limit=2&offset=-1",
+    ];
+    for (const query of invalidQueries) {
+      const res = await fetch(`${baseUrl}/messages?${query}`);
+      assert.strictEqual(res.status, 400, `expected 400 for ?${query}`);
+      const body = await res.json();
+      assert.strictEqual(typeof body.error, "string");
+    }
+  });
+
   it("unknown routes return 404", async () => {
     assert.strictEqual((await fetch(`${baseUrl}/nope`)).status, 404);
   });
