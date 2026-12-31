@@ -70,6 +70,11 @@ export async function handleRequest(
   const method = req.method ?? "GET";
   const segments = pathname.split("/").filter(Boolean);
 
+  if (method === "GET" && pathname === "/ping") {
+    sendJson(res, 200, { pong: true });
+    return;
+  }
+
   if (method === "GET" && pathname === "/health") {
     sendJson(res, 200, {
       status: "ok",
