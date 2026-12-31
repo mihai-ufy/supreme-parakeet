@@ -4,7 +4,7 @@
   "type": "module",
   "scripts": {
     "start": "node src/index.ts",
-    "test": "node --test"
+    "test": "tsx --test test/greet.test.ts"
   },
   "engines": {
     "node": "24.13.0",
@@ -12,6 +12,7 @@
   },
   "packageManager": "bun@1.4.5",
   "devDependencies": {
+    "tsx": "4.23.18",
     "typescript": "6.0.3"
   }
 }
