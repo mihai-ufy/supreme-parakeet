@@ -185,6 +185,72 @@ describe("Parakeet Messenger API", () => {
     }
   });
 
+  it("GET /health reports the stored message count and process uptime", async () => {
+    const res = await fetch(`${baseUrl}/health`);
+    assert.strictEqual(res.status, 200);
+    const body = await res.json();
+    assert.strictEqual(body.status, "ok");
+    assert.strictEqual(typeof body.count, "number");
+    assert.strictEqual(typeof body.uptime, "number");
+    assert.ok(body.uptime >= 0);
+    const list = await (await fetch(`${baseUrl}/messages`)).json();
+    assert.strictEqual(body.count, list.length);
+  });
+
+  it("GET /messages?author= returns only that author's messages", async () => {
+    const author = "AuthorFilterAlice";
+    const other = "AuthorFilterBob";
+    const first = await (await postJson("/messages", { author, text: "alice one" })).json();
+    await postJson("/messages", { author: other, text: "bob interleaved" });
+    const second = await (await postJson("/messages", { author, text: "alice two" })).json();
+
+    const res = await fetch(`${baseUrl}/messages?author=${author}`);
+    assert.strictEqual(res.status, 200);
+    const list = await res.json();
+    assert.strictEqual(list.length, 2);
+    assert.deepStrictEqual(list.map((m: { id: string }) => m.id), [first.id, second.id]);
+    assert.ok(list.every((m: { author: string }) => m.author === author));
+  });
+
+  it("GET /messages?author= for an unknown author returns an empty list", async () => {
+    const res = await fetch(`${baseUrl}/messages?author=NoSuchAuthor-xyz`);
+    assert.strictEqual(res.status, 200);
+    assert.deepStrictEqual(await res.json(), []);
+
+    const paged = await fetch(`${baseUrl}/messages?author=NoSuchAuthor-xyz&limit=2`);
+    assert.strictEqual(paged.status, 200);
+    assert.strictEqual(paged.headers.get("x-total-count"), "0");
+    assert.deepStrictEqual(await paged.json(), []);
+  });
+
+  it("GET /messages?author= paginates over the filtered set", async () => {
+    const author = "AuthorFilterCarol";
+    const created: { id: string }[] = [];
+    for (let i = 0; i < 3; i++) {
+      const res = await postJson("/messages", { author, text: `carol ${i}` });
+      assert.strictEqual(res.status, 201);
+      created.push(await res.json());
+      // Interleave another author's message; it must not affect the filtered count.
+      await postJson("/messages", { author: "AuthorFilterDave", text: `dave ${i}` });
+    }
+
+    const firstPage = await fetch(`${baseUrl}/messages?author=${author}&limit=2&offset=0`);
+    assert.strictEqual(firstPage.status, 200);
+    assert.strictEqual(firstPage.headers.get("x-total-count"), "3");
+    const first = await firstPage.json();
+    assert.strictEqual(first.length, 2);
+    assert.deepStrictEqual(first.map((m: { id: string }) => m.id), [
+      created[0].id,
+      created[1].id,
+    ]);
+
+    const secondPage = await fetch(`${baseUrl}/messages?author=${author}&limit=2&offset=2`);
+    assert.strictEqual(secondPage.headers.get("x-total-count"), "3");
+    const second = await secondPage.json();
+    assert.strictEqual(second.length, 1);
+    assert.strictEqual(second[0].id, created[2].id);
+  });
+
   it("unknown routes return 404", async () => {
     assert.strictEqual((await fetch(`${baseUrl}/nope`)).status, 404);
   });
