@@ -1,6 +1,7 @@
 import { fileURLToPath } from "node:url";
 import path from "node:path";
-import { createServer } from "./server.ts";
+import { createServer, installShutdownHandlers } from "./server.ts";
+import { createStore } from "./store.ts";
 
 export function greet(name: string): string {
   return `Hello, ${name}!`;
@@ -8,7 +9,11 @@ export function greet(name: string): string {
 
 function main(): void {
   const port = Number(process.env.PORT) || 3000;
-  const server = createServer();
+  const messages = createStore();
+  const server = createServer(messages);
+  // SIGTERM/SIGINT: stop accepting connections, flush the persisted
+  // store, then exit (see shutdownServer in server.ts).
+  installShutdownHandlers(server, messages);
   server.listen(port, () => {
     console.log(`Parakeet Messenger listening on port ${port}`);
   });
