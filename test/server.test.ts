@@ -1,13 +1,15 @@
 import { describe, it, before, after } from "node:test";
 import assert from "node:assert";
 import { createServer } from "../src/server.ts";
+import { createStore } from "../src/store.ts";
 import type { Server } from "node:http";
 
 let server: Server;
 let baseUrl: string;
 
 before(async () => {
-  server = createServer();
+  // In-memory-only store: HTTP tests must not touch src/data.json.
+  server = createServer(createStore(null));
   await new Promise<void>((resolve) => {
     server.listen(0, resolve);
   });
