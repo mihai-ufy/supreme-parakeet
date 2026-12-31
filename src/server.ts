@@ -71,7 +71,11 @@ export async function handleRequest(
   const segments = pathname.split("/").filter(Boolean);
 
   if (method === "GET" && pathname === "/health") {
-    sendJson(res, 200, { status: "ok" });
+    sendJson(res, 200, {
+      status: "ok",
+      count: messages.list().length,
+      uptime: process.uptime(),
+    });
     return;
   }
 
@@ -87,11 +91,15 @@ export async function handleRequest(
         sendJson(res, 400, { error: "offset must be a non-negative integer" });
         return;
       }
+      const author = url.searchParams.get("author");
+      const all =
+        author === null
+          ? messages.list()
+          : messages.list().filter((message) => message.author === author);
       if (limitParam.value === undefined && offsetParam.value === undefined) {
-        sendJson(res, 200, messages.list());
+        sendJson(res, 200, all);
         return;
       }
-      const all = messages.list();
       const offset = offsetParam.value ?? 0;
       const page =
         limitParam.value === undefined
