@@ -1,7 +1,7 @@
 import { createServer as createHttpServer } from "node:http";
 import type { IncomingMessage, Server, ServerResponse } from "node:http";
 import { createStore, store } from "./store.ts";
-import type { MessageStore } from "./store.ts";
+import type { Message, MessageStore } from "./store.ts";
 
 function sendJson(res: ServerResponse, status: number, payload: unknown): void {
   const body = JSON.stringify(payload);
@@ -168,20 +168,47 @@ export async function handleRequest(
         sendJson(res, 400, { error: "request body must be valid JSON" });
         return;
       }
-      const { text } =
+      const fields: Record<string, unknown> =
         body !== null && typeof body === "object"
           ? (body as Record<string, unknown>)
           : {};
-      if (!isNonEmptyString(text)) {
+      // PATCH accepts {"text": "..."} and/or {"archived": boolean};
+      // at least one field is required. Validate every present field
+      // before mutating anything, so a rejected PATCH changes nothing.
+      const hasText = "text" in fields;
+      const hasArchived = "archived" in fields;
+      if (!hasText && !hasArchived) {
         sendJson(res, 400, {
-          error: "text is required and must be a non-empty string",
+          error: "text or archived is required",
         });
         return;
       }
-      const updated = messages.update(id, text);
-      if (!updated) {
-        sendJson(res, 404, { error: "message not found" });
+      if (hasText && !isNonEmptyString(fields.text)) {
+        sendJson(res, 400, {
+          error: "text must be a non-empty string",
+        });
         return;
+      }
+      if (hasArchived && typeof fields.archived !== "boolean") {
+        sendJson(res, 400, {
+          error: "archived must be a boolean",
+        });
+        return;
+      }
+      let updated: Message | undefined;
+      if (hasText) {
+        updated = messages.update(id, fields.text as string);
+        if (!updated) {
+          sendJson(res, 404, { error: "message not found" });
+          return;
+        }
+      }
+      if (hasArchived) {
+        updated = messages.setArchived(id, fields.archived as boolean);
+        if (!updated) {
+          sendJson(res, 404, { error: "message not found" });
+          return;
+        }
       }
       sendJson(res, 200, updated);
       return;
