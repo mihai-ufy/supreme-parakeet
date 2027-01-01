@@ -53,6 +53,228 @@ function parsePaginationValue(
   return { value };
 }
 
+type QueryClauseField = "author" | "has" | "after" | "before";
+
+type QueryNode =
+  | {
+      kind: "clause";
+      field: QueryClauseField;
+      value: string;
+      timestamp?: number;
+    }
+  | { kind: "and"; left: QueryNode; right: QueryNode }
+  | { kind: "or"; left: QueryNode; right: QueryNode };
+
+type QueryToken =
+  | { kind: "lparen" }
+  | { kind: "rparen" }
+  | { kind: "and" }
+  | { kind: "or" }
+  | {
+      kind: "clause";
+      field: QueryClauseField;
+      value: string;
+      timestamp?: number;
+    };
+
+class QueryParseError extends Error {}
+
+const QUERY_FIELDS: readonly string[] = ["author", "has", "after", "before"];
+
+/**
+ * Scan one raw word (a clause or an operator). A word is a run of bare
+ * characters and/or double-quoted segments, delimited by whitespace or
+ * parentheses; a quoted segment may contain spaces (and parentheses).
+ * An unterminated quoted segment is an unbalanced-quote error.
+ */
+function scanQueryWord(input: string, start: number): { raw: string; next: number } {
+  let raw = "";
+  let i = start;
+  while (
+    i < input.length &&
+    !/\s/.test(input[i]) &&
+    input[i] !== "(" &&
+    input[i] !== ")"
+  ) {
+    if (input[i] === '"') {
+      const close = input.indexOf('"', i + 1);
+      if (close === -1) {
+        throw new QueryParseError("unbalanced quote in query");
+      }
+      raw += input.slice(i, close + 1);
+      i = close + 1;
+    } else {
+      raw += input[i];
+      i += 1;
+    }
+  }
+  return { raw, next: i };
+}
+
+function parseClauseToken(raw: string): QueryToken {
+  const colon = raw.indexOf(":");
+  if (colon === -1) {
+    throw new QueryParseError(
+      `invalid clause "${raw}": expected field:value`,
+    );
+  }
+  const field = raw.slice(0, colon);
+  const valuePart = raw.slice(colon + 1);
+  if (!field) {
+    throw new QueryParseError("missing field in clause");
+  }
+  if (!valuePart) {
+    throw new QueryParseError(`missing value for field "${field}"`);
+  }
+  if (!QUERY_FIELDS.includes(field)) {
+    throw new QueryParseError(`unknown field "${field}"`);
+  }
+  let value: string;
+  if (valuePart.startsWith('"')) {
+    if (valuePart.length < 2 || !valuePart.endsWith('"')) {
+      throw new QueryParseError(`unbalanced quote in value for field "${field}"`);
+    }
+    value = valuePart.slice(1, -1);
+    if (value.includes('"')) {
+      throw new QueryParseError(`unbalanced quote in value for field "${field}"`);
+    }
+  } else {
+    if (valuePart.includes('"')) {
+      throw new QueryParseError(`unbalanced quote in value for field "${field}"`);
+    }
+    value = valuePart;
+  }
+  if (value === "") {
+    throw new QueryParseError(`missing value for field "${field}"`);
+  }
+  if (field === "after" || field === "before") {
+    const timestamp = Date.parse(value);
+    if (Number.isNaN(timestamp)) {
+      throw new QueryParseError(`${field} must be a valid ISO 8601 date`);
+    }
+    return { kind: "clause", field: field as QueryClauseField, value, timestamp };
+  }
+  return { kind: "clause", field: field as QueryClauseField, value };
+}
+
+function tokenizeQuery(input: string): QueryToken[] {
+  const tokens: QueryToken[] = [];
+  let i = 0;
+  while (i < input.length) {
+    const ch = input[i];
+    if (/\s/.test(ch)) {
+      i += 1;
+      continue;
+    }
+    if (ch === "(") {
+      tokens.push({ kind: "lparen" });
+      i += 1;
+      continue;
+    }
+    if (ch === ")") {
+      tokens.push({ kind: "rparen" });
+      i += 1;
+      continue;
+    }
+    const { raw, next } = scanQueryWord(input, i);
+    i = next;
+    if (/^and$/i.test(raw)) {
+      tokens.push({ kind: "and" });
+    } else if (/^or$/i.test(raw)) {
+      tokens.push({ kind: "or" });
+    } else {
+      tokens.push(parseClauseToken(raw));
+    }
+  }
+  return tokens;
+}
+
+/**
+ * Parse a `?q=` query. AND binds tighter than OR; parentheses group
+ * sub-expressions. Any malformed input (unknown field, missing value,
+ * unbalanced quote/parenthesis, empty clause, bad date) throws
+ * {@link QueryParseError}.
+ */
+function parseQuery(input: string): QueryNode {
+  const tokens = tokenizeQuery(input);
+  if (tokens.length === 0) {
+    throw new QueryParseError("empty query");
+  }
+  let pos = 0;
+  const peek = (): QueryToken | undefined => tokens[pos];
+
+  function parsePrimary(): QueryNode {
+    const token = peek();
+    if (!token) {
+      throw new QueryParseError("unexpected end of query: expected a clause");
+    }
+    if (token.kind === "lparen") {
+      pos += 1;
+      if (peek()?.kind === "rparen") {
+        throw new QueryParseError("empty parentheses in query");
+      }
+      const inner = parseOr();
+      if (peek()?.kind !== "rparen") {
+        throw new QueryParseError("unbalanced parenthesis in query");
+      }
+      pos += 1;
+      return inner;
+    }
+    if (token.kind === "clause") {
+      pos += 1;
+      return token;
+    }
+    throw new QueryParseError("expected a field:value clause");
+  }
+
+  function parseAnd(): QueryNode {
+    let left = parsePrimary();
+    while (peek()?.kind === "and") {
+      pos += 1;
+      left = { kind: "and", left, right: parsePrimary() };
+    }
+    return left;
+  }
+
+  function parseOr(): QueryNode {
+    let left = parseAnd();
+    while (peek()?.kind === "or") {
+      pos += 1;
+      left = { kind: "or", left, right: parseAnd() };
+    }
+    return left;
+  }
+
+  const expr = parseOr();
+  if (pos < tokens.length) {
+    if (peek()?.kind === "rparen") {
+      throw new QueryParseError("unbalanced parenthesis in query");
+    }
+    throw new QueryParseError("expected AND or OR between clauses");
+  }
+  return expr;
+}
+
+function evaluateQuery(node: QueryNode, message: Message): boolean {
+  switch (node.kind) {
+    case "and":
+      return evaluateQuery(node.left, message) && evaluateQuery(node.right, message);
+    case "or":
+      return evaluateQuery(node.left, message) || evaluateQuery(node.right, message);
+    case "clause":
+      switch (node.field) {
+        case "author":
+          return message.author === node.value;
+        case "has":
+          return message.text.toLowerCase().includes(node.value.toLowerCase());
+        case "after":
+          return Date.parse(message.createdAt) > (node.timestamp as number);
+        case "before":
+          return Date.parse(message.createdAt) < (node.timestamp as number);
+      }
+  }
+}
+
 function isNonEmptyString(value: unknown): value is string {
   return typeof value === "string" && value.trim().length > 0;
 }
@@ -128,9 +350,22 @@ export async function handleRequest(
       const author = url.searchParams.get("author");
       const has = url.searchParams.get("has");
       const hasLower = has === null ? null : has.toLowerCase();
+      const qRaw = url.searchParams.get("q");
+      let qNode: QueryNode | null = null;
+      if (qRaw !== null && qRaw.trim().length > 0) {
+        try {
+          qNode = parseQuery(qRaw);
+        } catch (err) {
+          sendJson(res, 400, {
+            error: err instanceof Error ? err.message : "invalid query",
+          });
+          return;
+        }
+      }
       const all = messages
         .list()
         .filter((message) => {
+          if (qNode !== null && !evaluateQuery(qNode, message)) return false;
           if (author !== null && message.author !== author) return false;
           if (hasLower !== null && !message.text.toLowerCase().includes(hasLower))
             return false;

@@ -638,4 +638,159 @@ describe("Parakeet Messenger API", () => {
     assert.strictEqual(second[0].id, created[2].id);
   });
 
+  // --- ?q= query language ---
+  async function getQ(q: string, extra = "") {
+    const res = await fetch(`${baseUrl}/messages?q=${encodeURIComponent(q)}${extra}`);
+    return res;
+  }
+  async function idsFrom(res: Response): Promise<string[]> {
+    const list = await res.json();
+    assert.ok(Array.isArray(list));
+    return list.map((m: { id: string }) => m.id);
+  }
+
+  it("?q= author clause matches exactly and case-sensitively", async () => {
+    const a = await (await postJson("/messages", { author: "QAuthorAlice", text: "q author one" })).json();
+    await postJson("/messages", { author: "QAuthorAlice", text: "q author two" });
+    await postJson("/messages", { author: "qauthoralice", text: "lowercase decoy" });
+    const res = await getQ("author:QAuthorAlice");
+    assert.strictEqual(res.status, 200);
+    const list = await res.json();
+    assert.strictEqual(list.length, 2);
+    assert.ok(list.every((m: { author: string }) => m.author === "QAuthorAlice"));
+    assert.ok(list.some((m: { id: string }) => m.id === a.id));
+    assert.deepStrictEqual(await idsFrom(await getQ("author:Qauthoralice")), []);
+  });
+
+  it("?q= has clause is a case-insensitive substring of text", async () => {
+    const hit = await (await postJson("/messages", { author: "QHasAlice", text: "a VelociQuokka escaped" })).json();
+    await postJson("/messages", { author: "QHasBob", text: "nothing quokka-free here" });
+    for (const q of ["has:velociquokka", "has:VELOCIQUOKKA", "has:VelocIQuokka"]) {
+      const ids = await idsFrom(await getQ(q));
+      assert.deepStrictEqual(ids, [hit.id], `expected only hit for ${q}`);
+    }
+  });
+
+  it("?q= AND binds tighter than OR (differs from left-to-right)", async () => {
+    // A OR B AND C  ==  A OR (B AND C). Left-to-right would be (A OR B) AND C.
+    const onlyA = await (await postJson("/messages", { author: "PrecA", text: "alpha only" })).json();
+    const bAndC = await (await postJson("/messages", { author: "PrecB", text: "beta gamma" })).json();
+    const onlyB = await (await postJson("/messages", { author: "PrecB", text: "beta only" })).json();
+    const onlyC = await (await postJson("/messages", { author: "PrecC", text: "gamma only" })).json();
+    assert.ok(onlyA.id && bAndC.id && onlyB.id && onlyC.id);
+    const ids = await idsFrom(await getQ("has:alpha OR has:beta AND has:gamma"));
+    // Correct precedence: alpha OR (beta AND gamma) -> onlyA + bAndC.
+    // Left-to-right: (alpha OR beta) AND gamma -> only bAndC (onlyA lacks gamma).
+    assert.deepStrictEqual(new Set(ids), new Set([onlyA.id, bAndC.id]));
+    assert.ok(!ids.includes(onlyB.id));
+    assert.ok(!ids.includes(onlyC.id));
+  });
+
+  it("?q= parentheses override AND/OR precedence", async () => {
+    const onlyA = await (await postJson("/messages", { author: "ParenA", text: "delta only" })).json();
+    const bAndC = await (await postJson("/messages", { author: "ParenB", text: "epsilon zeta" })).json();
+    const onlyB = await (await postJson("/messages", { author: "ParenB", text: "epsilon only" })).json();
+    const onlyC = await (await postJson("/messages", { author: "ParenC", text: "zeta only" })).json();
+    assert.ok(onlyA.id && bAndC.id && onlyB.id && onlyC.id);
+    // (delta OR epsilon) AND zeta -> only bAndC; unparenthesised would also include onlyA.
+    const ids = await idsFrom(await getQ("(has:delta OR has:epsilon) AND has:zeta"));
+    assert.deepStrictEqual(ids, [bAndC.id]);
+    assert.ok(!ids.includes(onlyA.id));
+  });
+
+  it("?q= quoted phrases containing spaces match as one phrase", async () => {
+    const hit = await (await postJson("/messages", { author: "QQuoteAlice", text: "the quick brown fox jumps" })).json();
+    await postJson("/messages", { author: "QQuoteBob", text: "quick fox, no brown in between" });
+    const ids = await idsFrom(await getQ('has:"quick brown"'));
+    assert.deepStrictEqual(ids, [hit.id]);
+    // Case-insensitivity also applies inside quotes.
+    assert.deepStrictEqual(await idsFrom(await getQ('has:"QUICK BROWN"')), [hit.id]);
+    // A quoted author value containing a space matches exactly.
+    const spaced = await (await postJson("/messages", { author: "Q Spaced Author", text: "spaced author hit" })).json();
+    assert.deepStrictEqual(await idsFrom(await getQ('author:"Q Spaced Author"')), [spaced.id]);
+  });
+
+  it("?q= after and before are strict about the boundary instant", async () => {
+    const created = await (await postJson("/messages", { author: "QDateAlice", text: "q date boundary" })).json();
+    const justBefore = new Date(Date.parse(created.createdAt) - 1).toISOString();
+    const justAfter = new Date(Date.parse(created.createdAt) + 1).toISOString();
+    assert.ok((await idsFrom(await getQ(`after:${justBefore}`))).includes(created.id));
+    assert.ok(!(await idsFrom(await getQ(`after:${created.createdAt}`))).includes(created.id));
+    assert.ok((await idsFrom(await getQ(`before:${justAfter}`))).includes(created.id));
+    assert.ok(!(await idsFrom(await getQ(`before:${created.createdAt}`))).includes(created.id));
+    // Range combining after AND before excludes both endpoints.
+    const ids = await idsFrom(await getQ(`after:${justBefore} AND before:${justAfter}`));
+    assert.ok(ids.includes(created.id));
+    const empty = await idsFrom(await getQ(`after:${created.createdAt} AND before:${created.createdAt}`));
+    assert.ok(!empty.includes(created.id));
+  });
+
+  it("?q= combines with ?author= conjunctively", async () => {
+    const hit = await (await postJson("/messages", { author: "QCombAlice", text: "shared needle text" })).json();
+    await postJson("/messages", { author: "QCombBob", text: "shared needle text" });
+    await postJson("/messages", { author: "QCombAlice", text: "unrelated text" });
+    const res = await getQ("has:needle", "&author=QCombAlice");
+    assert.strictEqual(res.status, 200);
+    assert.deepStrictEqual(await idsFrom(res), [hit.id]);
+  });
+
+  it("?q= empty value returns unfiltered results", async () => {
+    const all = await (await fetch(`${baseUrl}/messages`)).json();
+    const empty = await (await fetch(`${baseUrl}/messages?q=`)).json();
+    assert.deepStrictEqual(empty.map((m: { id: string }) => m.id), all.map((m: { id: string }) => m.id));
+    const absent = await (await fetch(`${baseUrl}/messages`)).json();
+    assert.deepStrictEqual(absent.map((m: { id: string }) => m.id), all.map((m: { id: string }) => m.id));
+    // Whitespace-only is also no filtering.
+    const ws = await getQ("   ");
+    assert.strictEqual(ws.status, 200);
+    assert.strictEqual((await ws.json()).length, all.length);
+  });
+
+  it("?q= paginates over the filtered set with X-Total-Count", async () => {
+    const author = "QPagedAlice";
+    const created: { id: string }[] = [];
+    for (let i = 0; i < 3; i++) {
+      const res = await postJson("/messages", { author, text: `paged uniqueword ${i}` });
+      assert.strictEqual(res.status, 201);
+      created.push(await res.json());
+      await postJson("/messages", { author: "QPagedBob", text: `paged uniqueword other ${i}` });
+    }
+    const q = `author:${author} AND has:uniqueword`;
+    const first = await getQ(q, "&limit=2&offset=0");
+    assert.strictEqual(first.status, 200);
+    assert.strictEqual(first.headers.get("x-total-count"), "3");
+    assert.deepStrictEqual(await idsFrom(first), [created[0].id, created[1].id]);
+    const second = await getQ(q, "&limit=2&offset=2");
+    assert.strictEqual(second.headers.get("x-total-count"), "3");
+    assert.deepStrictEqual(await idsFrom(second), [created[2].id]);
+    const pastEnd = await getQ(q, "&offset=99");
+    assert.strictEqual(pastEnd.headers.get("x-total-count"), "3");
+    assert.deepStrictEqual(await idsFrom(pastEnd), []);
+  });
+
+  it("?q= returns 400 JSON for malformed queries", async () => {
+    const bad: string[] = [
+      "unknownfield:value",          // unknown field
+      "has:",                        // missing value
+      'has:"unterminated',           // unbalanced quote
+      "(has:foo",                    // unbalanced open parenthesis
+      "has:foo)",                    // unbalanced close parenthesis
+      "()",                          // empty clause / empty parentheses
+      "AND has:foo",                 // leading operator
+      "has:foo AND",                 // trailing operator
+      "has:foo has:bar",             // missing operator
+      "after:not-a-date",            // bad date
+      "before:2027-13-45T99:99:99Z", // bad date
+      'author:""',                   // empty quoted value
+      ":value",                      // missing field
+      "bareword",                    // no field:value
+    ];
+    for (const q of bad) {
+      const res = await getQ(q);
+      assert.strictEqual(res.status, 400, `expected 400 for q=${JSON.stringify(q)}`);
+      const body = await res.json();
+      assert.strictEqual(typeof body.error, "string");
+    }
+  });
+
 });
