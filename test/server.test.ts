@@ -265,6 +265,30 @@ describe("Parakeet Messenger API", () => {
     assert.strictEqual(second[0].id, created[2].id);
   });
 
+  it("POST /messages returns 400 when author exceeds 200 characters and 201 at exactly 200", async () => {
+    const over = await postJson("/messages", { author: "a".repeat(201), text: "hi" });
+    assert.strictEqual(over.status, 400);
+    assert.strictEqual(typeof (await over.json()).error, "string");
+
+    const atLimit = await postJson("/messages", { author: "a".repeat(200), text: "hi" });
+    assert.strictEqual(atLimit.status, 201);
+    const body = await atLimit.json();
+    assert.strictEqual(body.author, "a".repeat(200));
+    assert.strictEqual(body.text, "hi");
+  });
+
+  it("POST /messages returns 400 when text exceeds 200 characters and 201 at exactly 200", async () => {
+    const over = await postJson("/messages", { author: "Ada", text: "b".repeat(201) });
+    assert.strictEqual(over.status, 400);
+    assert.strictEqual(typeof (await over.json()).error, "string");
+
+    const atLimit = await postJson("/messages", { author: "Ada", text: "b".repeat(200) });
+    assert.strictEqual(atLimit.status, 201);
+    const body = await atLimit.json();
+    assert.strictEqual(body.author, "Ada");
+    assert.strictEqual(body.text, "b".repeat(200));
+  });
+
   it("unknown routes return 404", async () => {
     assert.strictEqual((await fetch(`${baseUrl}/nope`)).status, 404);
   });
