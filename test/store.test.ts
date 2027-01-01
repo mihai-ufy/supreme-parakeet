@@ -86,4 +86,43 @@ describe("persisted store", () => {
     assert.strictEqual(defaultDataFile().split("/").at(-1), "data.json");
     assert.ok(defaultDataFile().endsWith(join("src", "data.json")));
   });
+  it("creates messages with archived:false and setArchived persists it", () => {
+    const dir = tempDir();
+    try {
+      const file = join(dir, "data.json");
+      const first = createStore(file);
+      const created = first.create("Ada", "Hello, parakeets!");
+      assert.strictEqual(created.archived, false);
+      assert.strictEqual(first.get(created.id)?.archived, false);
+
+      const archived = first.setArchived(created.id, true);
+      assert.strictEqual(archived?.archived, true);
+      assert.strictEqual(first.get(created.id)?.archived, true);
+      assert.strictEqual(createStore(file).get(created.id)?.archived, true);
+
+      assert.strictEqual(first.setArchived(created.id, false)?.archived, false);
+      assert.strictEqual(createStore(file).get(created.id)?.archived, false);
+      assert.strictEqual(first.setArchived("no-such-id", true), undefined);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("defaults archived to false for messages persisted before the flag existed", () => {
+    const dir = tempDir();
+    try {
+      const file = join(dir, "data.json");
+      writeFileSync(
+        file,
+        JSON.stringify([
+          { id: "1", author: "Ada", text: "legacy", createdAt: "2026-01-01T00:00:00.000Z" },
+        ]),
+        "utf8",
+      );
+      assert.strictEqual(createStore(file).get("1")?.archived, false);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
 });

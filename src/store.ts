@@ -8,6 +8,7 @@ export interface Message {
   author: string;
   text: string;
   createdAt: string;
+  archived: boolean;
 }
 
 export interface MessageStore {
@@ -15,6 +16,7 @@ export interface MessageStore {
   list(): Message[];
   get(id: string): Message | undefined;
   update(id: string, text: string): Message | undefined;
+  setArchived(id: string, archived: boolean): Message | undefined;
   delete(id: string): boolean;
   /**
    * Rewrite the persisted file with the current in-memory state.
@@ -40,7 +42,8 @@ function isMessage(value: unknown): value is Message {
     candidate.id.length > 0 &&
     typeof candidate.author === "string" &&
     typeof candidate.text === "string" &&
-    typeof candidate.createdAt === "string"
+    typeof candidate.createdAt === "string" &&
+    (candidate.archived === undefined || typeof candidate.archived === "boolean")
   );
 }
 
@@ -69,6 +72,8 @@ function load(filePath: string): Message[] {
       author: message.author,
       text: message.text,
       createdAt: message.createdAt,
+      // Files persisted before the flag existed have no `archived`.
+      archived: message.archived ?? false,
     }));
 }
 
@@ -98,6 +103,7 @@ export function createStore(filePath: string | null = defaultDataFile()): Messag
         author,
         text,
         createdAt: new Date().toISOString(),
+        archived: false,
       };
       messages.push(message);
       persist();
@@ -118,6 +124,16 @@ export function createStore(filePath: string | null = defaultDataFile()): Messag
         return undefined;
       }
       message.text = text;
+      persist();
+      return message;
+    },
+
+    setArchived(id: string, archived: boolean): Message | undefined {
+      const message = messages.find((entry) => entry.id === id);
+      if (!message) {
+        return undefined;
+      }
+      message.archived = archived;
       persist();
       return message;
     },
