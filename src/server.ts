@@ -111,11 +111,33 @@ export async function handleRequest(
         sendJson(res, 400, { error: "offset must be a non-negative integer" });
         return;
       }
+      const afterRaw = url.searchParams.get("after");
+      const after =
+        afterRaw === null ? null : Date.parse(afterRaw);
+      if (afterRaw !== null && Number.isNaN(after)) {
+        sendJson(res, 400, { error: "after must be a valid ISO 8601 date" });
+        return;
+      }
+      const beforeRaw = url.searchParams.get("before");
+      const before =
+        beforeRaw === null ? null : Date.parse(beforeRaw);
+      if (beforeRaw !== null && Number.isNaN(before)) {
+        sendJson(res, 400, { error: "before must be a valid ISO 8601 date" });
+        return;
+      }
       const author = url.searchParams.get("author");
-      const all =
-        author === null
-          ? messages.list()
-          : messages.list().filter((message) => message.author === author);
+      const has = url.searchParams.get("has");
+      const hasLower = has === null ? null : has.toLowerCase();
+      const all = messages
+        .list()
+        .filter((message) => {
+          if (author !== null && message.author !== author) return false;
+          if (hasLower !== null && !message.text.toLowerCase().includes(hasLower))
+            return false;
+          if (after !== null && !(Date.parse(message.createdAt) > after)) return false;
+          if (before !== null && !(Date.parse(message.createdAt) < before)) return false;
+          return true;
+        });
       if (limitParam.value === undefined && offsetParam.value === undefined) {
         sendJson(res, 200, all);
         return;
