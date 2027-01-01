@@ -347,9 +347,25 @@ export async function handleRequest(
         sendJson(res, 400, { error: "before must be a valid ISO 8601 date" });
         return;
       }
+      const sinceRaw = url.searchParams.get("since");
+      const since =
+        sinceRaw === null ? null : Date.parse(sinceRaw);
+      if (sinceRaw !== null && Number.isNaN(since)) {
+        sendJson(res, 400, { error: "since must be a valid ISO 8601 date" });
+        return;
+      }
+      const untilRaw = url.searchParams.get("until");
+      const until =
+        untilRaw === null ? null : Date.parse(untilRaw);
+      if (untilRaw !== null && Number.isNaN(until)) {
+        sendJson(res, 400, { error: "until must be a valid ISO 8601 date" });
+        return;
+      }
       const author = url.searchParams.get("author");
       const has = url.searchParams.get("has");
       const hasLower = has === null ? null : has.toLowerCase();
+      const keyword = url.searchParams.get("keyword");
+      const keywordLower = keyword === null ? null : keyword.toLowerCase();
       const qRaw = url.searchParams.get("q");
       let qNode: QueryNode | null = null;
       if (qRaw !== null && qRaw.trim().length > 0) {
@@ -371,6 +387,10 @@ export async function handleRequest(
             return false;
           if (after !== null && !(Date.parse(message.createdAt) > after)) return false;
           if (before !== null && !(Date.parse(message.createdAt) < before)) return false;
+          if (since !== null && !(Date.parse(message.createdAt) > since)) return false;
+          if (until !== null && !(Date.parse(message.createdAt) < until)) return false;
+          if (keywordLower !== null && !message.text.toLowerCase().includes(keywordLower))
+            return false;
           return true;
         });
       if (limitParam.value === undefined && offsetParam.value === undefined) {
