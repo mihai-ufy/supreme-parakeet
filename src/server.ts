@@ -138,6 +138,12 @@ export async function handleRequest(
         });
         return;
       }
+      if (author.length > 200 || text.length > 200) {
+        sendJson(res, 400, {
+          error: "author and text must be at most 200 characters",
+        });
+        return;
+      }
       sendJson(res, 201, messages.create(author, text));
       return;
     }
