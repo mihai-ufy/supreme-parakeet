@@ -53,6 +53,26 @@ describe("Parakeet Messenger API", () => {
     assert.deepStrictEqual(await res.json(), { pong: true });
   });
 
+  it("GET /echo returns 200 with the echo value", async () => {
+    const res = await fetch(`${baseUrl}/echo?text=hello%20world`);
+    assert.strictEqual(res.status, 200);
+    assert.deepStrictEqual(await res.json(), { echo: "hello world" });
+  });
+
+  it("GET /echo returns 400 when text is missing", async () => {
+    const res = await fetch(`${baseUrl}/echo`);
+    assert.strictEqual(res.status, 400);
+    assert.strictEqual(typeof (await res.json()).error, "string");
+  });
+
+  it("GET /echo returns 400 when text is empty or whitespace-only", async () => {
+    for (const query of ["text=", "text=%20%20"]) {
+      const res = await fetch(`${baseUrl}/echo?${query}`);
+      assert.strictEqual(res.status, 400, `expected 400 for ?${query}`);
+      assert.strictEqual(typeof (await res.json()).error, "string");
+    }
+  });
+
   it("POST /messages creates a message (201)", async () => {
     const res = await postJson("/messages", { author: "Ada", text: "Hello, parakeets!" });
     assert.strictEqual(res.status, 201);
