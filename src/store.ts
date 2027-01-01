@@ -14,6 +14,7 @@ export interface MessageStore {
   create(author: string, text: string): Message;
   list(): Message[];
   get(id: string): Message | undefined;
+  update(id: string, text: string): Message | undefined;
   delete(id: string): boolean;
   /**
    * Rewrite the persisted file with the current in-memory state.
@@ -109,6 +110,16 @@ export function createStore(filePath: string | null = defaultDataFile()): Messag
 
     get(id: string): Message | undefined {
       return messages.find((message) => message.id === id);
+    },
+
+    update(id: string, text: string): Message | undefined {
+      const message = messages.find((entry) => entry.id === id);
+      if (!message) {
+        return undefined;
+      }
+      message.text = text;
+      persist();
+      return message;
     },
 
     delete(id: string): boolean {

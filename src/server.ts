@@ -154,6 +154,32 @@ export async function handleRequest(
       sendJson(res, 200, message);
       return;
     }
+    if (method === "PATCH") {
+      let body: unknown;
+      try {
+        body = await readBody(req);
+      } catch {
+        sendJson(res, 400, { error: "request body must be valid JSON" });
+        return;
+      }
+      const { text } =
+        body !== null && typeof body === "object"
+          ? (body as Record<string, unknown>)
+          : {};
+      if (!isNonEmptyString(text)) {
+        sendJson(res, 400, {
+          error: "text is required and must be a non-empty string",
+        });
+        return;
+      }
+      const updated = messages.update(id, text);
+      if (!updated) {
+        sendJson(res, 404, { error: "message not found" });
+        return;
+      }
+      sendJson(res, 200, updated);
+      return;
+    }
     if (method === "DELETE") {
       const message = messages.get(id);
       if (!message || !messages.delete(id)) {
