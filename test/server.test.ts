@@ -31,6 +31,14 @@ async function postJson(path: string, body: unknown, raw?: string) {
   });
 }
 
+async function patchJson(path: string, body: unknown) {
+  return fetch(`${baseUrl}${path}`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+}
+
 describe("Parakeet Messenger API", () => {
   it("GET /health returns 200 JSON", async () => {
     const res = await fetch(`${baseUrl}/health`);
@@ -259,5 +267,67 @@ describe("Parakeet Messenger API", () => {
 
   it("unknown routes return 404", async () => {
     assert.strictEqual((await fetch(`${baseUrl}/nope`)).status, 404);
+  });
+
+  it("PATCH /messages/:id updates text and preserves id, author and createdAt", async () => {
+    const created = await (
+      await postJson("/messages", { author: "Ada", text: "Before edit" })
+    ).json();
+
+    const res = await patchJson(`/messages/${created.id}`, { text: "After edit" });
+    assert.strictEqual(res.status, 200);
+    const updated = await res.json();
+    assert.strictEqual(updated.id, created.id);
+    assert.strictEqual(updated.author, created.author);
+    assert.strictEqual(updated.createdAt, created.createdAt);
+    assert.strictEqual(updated.text, "After edit");
+
+    // The change is visible via GET.
+    const getRes = await fetch(`${baseUrl}/messages/${created.id}`);
+    assert.strictEqual(getRes.status, 200);
+    assert.strictEqual((await getRes.json()).text, "After edit");
+  });
+
+  it("PATCH /messages/:id returns 400 for missing, empty and non-string text", async () => {
+    const created = await (
+      await postJson("/messages", { author: "Ada", text: "Unchanged" })
+    ).json();
+
+    const invalidBodies: unknown[] = [
+      {},
+      { author: "Ada" },
+      { text: "" },
+      { text: "   " },
+      { text: 42 },
+      { text: null },
+      { text: ["hi"] },
+      { text: true },
+    ];
+    for (const body of invalidBodies) {
+      const res = await patchJson(`/messages/${created.id}`, body);
+      assert.strictEqual(res.status, 400, `expected 400 for ${JSON.stringify(body)}`);
+    }
+
+    // A rejected PATCH leaves the stored message untouched.
+    const getRes = await fetch(`${baseUrl}/messages/${created.id}`);
+    assert.strictEqual((await getRes.json()).text, "Unchanged");
+  });
+
+  it("PATCH /messages/:id returns 404 for an unknown id", async () => {
+    const res = await patchJson("/messages/unknown-id", { text: "Nope" });
+    assert.strictEqual(res.status, 404);
+  });
+
+  it("GET /ping and GET /messages/:id still work after PATCH", async () => {
+    const ping = await fetch(`${baseUrl}/ping`);
+    assert.strictEqual(ping.status, 200);
+    assert.deepStrictEqual(await ping.json(), { pong: true });
+
+    const created = await (
+      await postJson("/messages", { author: "Grace", text: "Still readable" })
+    ).json();
+    const one = await fetch(`${baseUrl}/messages/${created.id}`);
+    assert.strictEqual(one.status, 200);
+    assert.strictEqual((await one.json()).text, "Still readable");
   });
 });
