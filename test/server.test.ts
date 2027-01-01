@@ -354,4 +354,74 @@ describe("Parakeet Messenger API", () => {
     assert.strictEqual(one.status, 200);
     assert.strictEqual((await one.json()).text, "Still readable");
   });
+  it("PATCH /messages/:id sets archived and preserves id, author, text and createdAt", async () => {
+    const created = await (
+      await postJson("/messages", { author: "Ada", text: "Archive me" })
+    ).json();
+    assert.strictEqual(created.archived, false);
+
+    const res = await patchJson(`/messages/${created.id}`, { archived: true });
+    assert.strictEqual(res.status, 200);
+    const updated = await res.json();
+    assert.strictEqual(updated.id, created.id);
+    assert.strictEqual(updated.author, created.author);
+    assert.strictEqual(updated.text, created.text);
+    assert.strictEqual(updated.createdAt, created.createdAt);
+    assert.strictEqual(updated.archived, true);
+
+    // The change is visible via GET and can be toggled back.
+    const getRes = await fetch(`${baseUrl}/messages/${created.id}`);
+    assert.strictEqual((await getRes.json()).archived, true);
+
+    const unarchived = await patchJson(`/messages/${created.id}`, { archived: false });
+    assert.strictEqual(unarchived.status, 200);
+    assert.strictEqual((await unarchived.json()).archived, false);
+  });
+
+  it("PATCH /messages/:id returns 400 for non-boolean archived and changes nothing", async () => {
+    const created = await (
+      await postJson("/messages", { author: "Ada", text: "Unchanged" })
+    ).json();
+
+    const invalidBodies: unknown[] = [
+      { archived: "true" },
+      { archived: 1 },
+      { archived: 0 },
+      { archived: null },
+      { archived: {} },
+      { archived: [] },
+      { text: "New text", archived: "yes" },
+    ];
+    for (const body of invalidBodies) {
+      const res = await patchJson(`/messages/${created.id}`, body);
+      assert.strictEqual(res.status, 400, `expected 400 for ${JSON.stringify(body)}`);
+    }
+
+    const one = await (await fetch(`${baseUrl}/messages/${created.id}`)).json();
+    assert.strictEqual(one.text, "Unchanged");
+    assert.strictEqual(one.archived, false);
+  });
+
+  it("PATCH /messages/:id returns 404 for an unknown id when setting archived", async () => {
+    const res = await patchJson("/messages/unknown-id", { archived: true });
+    assert.strictEqual(res.status, 404);
+  });
+
+  it("PATCH /messages/:id can update text and archived together", async () => {
+    const created = await (
+      await postJson("/messages", { author: "Ada", text: "Before" })
+    ).json();
+
+    const res = await patchJson(`/messages/${created.id}`, {
+      text: "After",
+      archived: true,
+    });
+    assert.strictEqual(res.status, 200);
+    const updated = await res.json();
+    assert.strictEqual(updated.text, "After");
+    assert.strictEqual(updated.archived, true);
+    assert.strictEqual(updated.id, created.id);
+    assert.strictEqual(updated.author, created.author);
+  });
+
 });
