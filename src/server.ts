@@ -75,6 +75,16 @@ export async function handleRequest(
     return;
   }
 
+  if (method === "GET" && pathname === "/echo") {
+    const text = url.searchParams.get("text");
+    if (!isNonEmptyString(text)) {
+      sendJson(res, 400, { error: "text is required and must be a non-empty string" });
+      return;
+    }
+    sendJson(res, 200, { echo: text });
+    return;
+  }
+
   if (method === "GET" && pathname === "/meta") {
     sendJson(res, 200, { service: "supreme-parakeet", version: "1.0.0" });
     return;
