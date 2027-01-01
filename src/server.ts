@@ -75,6 +75,11 @@ export async function handleRequest(
     return;
   }
 
+  if (method === "GET" && pathname === "/meta") {
+    sendJson(res, 200, { service: "supreme-parakeet", version: "1.0.0" });
+    return;
+  }
+
   if (method === "GET" && pathname === "/health") {
     sendJson(res, 200, {
       status: "ok",
