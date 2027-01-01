@@ -638,6 +638,367 @@ describe("Parakeet Messenger API", () => {
     assert.strictEqual(second[0].id, created[2].id);
   });
 
+  // --- ?since= / ?until= / ?keyword= ---
+  it("GET /messages?since= returns only messages created strictly after the instant", async () => {
+    const created = await (
+      await postJson("/messages", {
+        author: "SinceFilterAlice",
+        text: "since boundary probe",
+      })
+    ).json();
+
+    const justBefore = new Date(Date.parse(created.createdAt) - 1).toISOString();
+    const included = await (
+      await fetch(`${baseUrl}/messages?since=${encodeURIComponent(justBefore)}`)
+    ).json();
+    assert.ok(included.some((m: { id: string }) => m.id === created.id));
+
+    const past = await (
+      await fetch(`${baseUrl}/messages?since=2000-01-01T00:00:00.000Z`)
+    ).json();
+    assert.ok(past.some((m: { id: string }) => m.id === created.id));
+    const future = await (
+      await fetch(`${baseUrl}/messages?since=2100-01-01T00:00:00.000Z`)
+    ).json();
+    assert.ok(!future.some((m: { id: string }) => m.id === created.id));
+  });
+
+  it("GET /messages?until= returns only messages created strictly before the instant", async () => {
+    const created = await (
+      await postJson("/messages", {
+        author: "UntilFilterAlice",
+        text: "until boundary probe",
+      })
+    ).json();
+
+    const justAfter = new Date(Date.parse(created.createdAt) + 1).toISOString();
+    const included = await (
+      await fetch(`${baseUrl}/messages?until=${encodeURIComponent(justAfter)}`)
+    ).json();
+    assert.ok(included.some((m: { id: string }) => m.id === created.id));
+
+    const past = await (
+      await fetch(`${baseUrl}/messages?until=2000-01-01T00:00:00.000Z`)
+    ).json();
+    assert.ok(!past.some((m: { id: string }) => m.id === created.id));
+    const future = await (
+      await fetch(`${baseUrl}/messages?until=2100-01-01T00:00:00.000Z`)
+    ).json();
+    assert.ok(future.some((m: { id: string }) => m.id === created.id));
+  });
+
+  it("GET /messages?keyword= matches text case-insensitively as a substring", async () => {
+    const match = await (
+      await postJson("/messages", {
+        author: "KeywordFilterAlice",
+        text: "a LuminescentQuokka sighting",
+      })
+    ).json();
+    // Decoy: same term in the author name only — keyword matches text, not author.
+    await postJson("/messages", {
+      author: "LuminescentQuokka",
+      text: "completely unrelated note",
+    });
+    await postJson("/messages", {
+      author: "KeywordFilterBob",
+      text: "nothing about animals here",
+    });
+
+    for (const query of [
+      "keyword=luminescentquokka",
+      "keyword=LUMINESCENTQUOKKA",
+      "keyword=LuminescentQuokka",
+      // Substring: a fragment of the word, in different casing.
+      "keyword=MINESCENT",
+    ]) {
+      const res = await fetch(`${baseUrl}/messages?${query}`);
+      assert.strictEqual(res.status, 200);
+      const list = await res.json();
+      assert.strictEqual(list.length, 1, `expected 1 match for ?${query}`);
+      assert.strictEqual(list[0].id, match.id);
+    }
+
+    // A term present in no text returns empty.
+    const none = await (
+      await fetch(`${baseUrl}/messages?keyword=zzzzno-such-keyword-zzzz`)
+    ).json();
+    assert.deepStrictEqual(none, []);
+  });
+
+  it("GET /messages?since= and ?until= together form an exclusive range", async () => {
+    const author = "SinceUntilRangeAlice";
+    const first = await (
+      await postJson("/messages", { author, text: "since-until first" })
+    ).json();
+    await sleep(5);
+    const middle = await (
+      await postJson("/messages", { author, text: "since-until middle" })
+    ).json();
+    await sleep(5);
+    const last = await (
+      await postJson("/messages", { author, text: "since-until last" })
+    ).json();
+
+    const res = await fetch(
+      `${baseUrl}/messages?author=${author}&since=${encodeURIComponent(first.createdAt)}&until=${encodeURIComponent(last.createdAt)}`,
+    );
+    assert.strictEqual(res.status, 200);
+    const list = await res.json();
+    assert.deepStrictEqual(
+      list.map((m: { id: string }) => m.id),
+      [middle.id],
+    );
+  });
+
+  it("GET /messages combines ?since= with ?keyword= with AND", async () => {
+    const author = "SinceKeywordAlice";
+    const earlier = await (
+      await postJson("/messages", {
+        author,
+        text: "glowstone beacon earlier",
+      })
+    ).json();
+    await sleep(5);
+    const hit = await (
+      await postJson("/messages", {
+        author,
+        text: "glowstone beacon later",
+      })
+    ).json();
+
+    // Both match the keyword on their own.
+    const byKeyword = await (
+      await fetch(`${baseUrl}/messages?author=${author}&keyword=GLOWSTONE`)
+    ).json();
+    assert.deepStrictEqual(
+      byKeyword.map((m: { id: string }) => m.id),
+      [earlier.id, hit.id],
+    );
+
+    // since=earlier.createdAt excludes the earlier one (strict) but keeps hit.
+    const afterEarlier = await (
+      await fetch(
+        `${baseUrl}/messages?author=${author}&since=${encodeURIComponent(earlier.createdAt)}&keyword=glowstone`,
+      )
+    ).json();
+    assert.deepStrictEqual(
+      afterEarlier.map((m: { id: string }) => m.id),
+      [hit.id],
+    );
+
+    // since=hit.createdAt excludes hit too; a non-keyword message that
+    // would pass the date bound must still be excluded by keyword.
+    const atHit = await (
+      await fetch(
+        `${baseUrl}/messages?since=${encodeURIComponent(hit.createdAt)}&keyword=glowstone`,
+      )
+    ).json();
+    assert.ok(!atHit.some((m: { id: string }) => m.id === hit.id));
+  });
+
+  it("GET /messages combines ?until= with ?keyword= with AND", async () => {
+    const hit = await (
+      await postJson("/messages", {
+        author: "UntilKeywordAlice",
+        text: "starlight lantern lit",
+      })
+    ).json();
+    await postJson("/messages", {
+      author: "UntilKeywordBob",
+      text: "starlight lantern by someone else",
+    });
+    await postJson("/messages", {
+      author: "UntilKeywordAlice",
+      text: "unrelated night note",
+    });
+
+    // Bound 1ms after hit includes it; bound at hit excludes it.
+    const justAfter = new Date(Date.parse(hit.createdAt) + 1).toISOString();
+    const included = await (
+      await fetch(
+        `${baseUrl}/messages?until=${encodeURIComponent(justAfter)}&keyword=STARLIGHT`,
+      )
+    ).json();
+    assert.ok(included.some((m: { id: string }) => m.id === hit.id));
+    const excluded = await (
+      await fetch(
+        `${baseUrl}/messages?until=${encodeURIComponent(hit.createdAt)}&keyword=starlight`,
+      )
+    ).json();
+    assert.ok(!excluded.some((m: { id: string }) => m.id === hit.id));
+    // With an author filter too, the other author's match drops out.
+    const byAuthor = await (
+      await fetch(
+        `${baseUrl}/messages?author=UntilKeywordAlice&until=${encodeURIComponent(justAfter)}&keyword=starlight`,
+      )
+    ).json();
+    assert.deepStrictEqual(
+      byAuthor.map((m: { id: string }) => m.id),
+      [hit.id],
+    );
+  });
+
+  it("GET /messages combines ?since=, ?until= and ?keyword= together", async () => {
+    const author = "AllThreeAlice";
+    const first = await (
+      await postJson("/messages", { author, text: "crimsonfalcon first" })
+    ).json();
+    await sleep(5);
+    const middle = await (
+      await postJson("/messages", { author, text: "crimsonfalcon middle" })
+    ).json();
+    await sleep(5);
+    const last = await (
+      await postJson("/messages", { author, text: "crimsonfalcon last" })
+    ).json();
+    // Outside the date range but matching keyword, and inside but no keyword.
+    await postJson("/messages", {
+      author: "AllThreeBob",
+      text: "crimsonfalcon outsider",
+    });
+
+    const res = await fetch(
+      `${baseUrl}/messages?author=${author}&since=${encodeURIComponent(first.createdAt)}&until=${encodeURIComponent(last.createdAt)}&keyword=CRIMSONFALCON`,
+    );
+    assert.strictEqual(res.status, 200);
+    const list = await res.json();
+    assert.deepStrictEqual(
+      list.map((m: { id: string }) => m.id),
+      [middle.id],
+    );
+  });
+
+  it("GET /messages excludes a message exactly at the since/until boundary", async () => {
+    const created = await (
+      await postJson("/messages", {
+        author: "SinceUntilBoundaryAlice",
+        text: "since-until boundary probe",
+      })
+    ).json();
+
+    const sinceRes = await fetch(
+      `${baseUrl}/messages?since=${encodeURIComponent(created.createdAt)}`,
+    );
+    const sinceList = await sinceRes.json();
+    assert.ok(!sinceList.some((m: { id: string }) => m.id === created.id));
+
+    const untilRes = await fetch(
+      `${baseUrl}/messages?until=${encodeURIComponent(created.createdAt)}`,
+    );
+    const untilList = await untilRes.json();
+    assert.ok(!untilList.some((m: { id: string }) => m.id === created.id));
+
+    // 1ms before/after the bound includes it.
+    const justBefore = new Date(Date.parse(created.createdAt) - 1).toISOString();
+    const justAfter = new Date(Date.parse(created.createdAt) + 1).toISOString();
+    const sinceIncluded = await (
+      await fetch(`${baseUrl}/messages?since=${encodeURIComponent(justBefore)}`)
+    ).json();
+    assert.ok(sinceIncluded.some((m: { id: string }) => m.id === created.id));
+    const untilIncluded = await (
+      await fetch(`${baseUrl}/messages?until=${encodeURIComponent(justAfter)}`)
+    ).json();
+    assert.ok(untilIncluded.some((m: { id: string }) => m.id === created.id));
+  });
+
+  it("GET /messages returns 400 for malformed since and until", async () => {
+    for (const query of [
+      "since=not-a-date",
+      "since=",
+      "since=2027-13-45T99:99:99Z",
+      "until=not-a-date",
+      "until=",
+      "until=2027-13-45T99:99:99Z",
+      "since=2020-01-01&until=bogus",
+      "since=bogus&until=2020-01-01",
+      "since=not-a-date&keyword=anything",
+    ]) {
+      const res = await fetch(`${baseUrl}/messages?${query}`);
+      assert.strictEqual(res.status, 400, `expected 400 for ?${query}`);
+      const body = await res.json();
+      assert.strictEqual(typeof body.error, "string");
+    }
+  });
+
+  it("GET /messages paginates over a keyword-filtered set with X-Total-Count", async () => {
+    const author = "KeywordPagerAlice";
+    const created: { id: string }[] = [];
+    for (let i = 0; i < 3; i++) {
+      const res = await postJson("/messages", {
+        author,
+        text: `moonquartz marker ${i}`,
+      });
+      assert.strictEqual(res.status, 201);
+      created.push(await res.json());
+      await postJson("/messages", {
+        author: "KeywordPagerBob",
+        text: `moonquartz marker other ${i}`,
+      });
+    }
+
+    const firstPage = await fetch(
+      `${baseUrl}/messages?author=${author}&keyword=MOONQUARTZ&limit=2&offset=0`,
+    );
+    assert.strictEqual(firstPage.status, 200);
+    assert.strictEqual(firstPage.headers.get("x-total-count"), "3");
+    const first = await firstPage.json();
+    assert.strictEqual(first.length, 2);
+    assert.deepStrictEqual(
+      first.map((m: { id: string }) => m.id),
+      [created[0].id, created[1].id],
+    );
+
+    const secondPage = await fetch(
+      `${baseUrl}/messages?author=${author}&keyword=moonquartz&limit=2&offset=2`,
+    );
+    assert.strictEqual(secondPage.headers.get("x-total-count"), "3");
+    const second = await secondPage.json();
+    assert.strictEqual(second.length, 1);
+    assert.strictEqual(second[0].id, created[2].id);
+  });
+
+  it("GET /messages paginates over a date-filtered set with X-Total-Count", async () => {
+    const author = "DatePagerAlice";
+    const created: { id: string }[] = [];
+    let firstCreatedAt = "";
+    for (let i = 0; i < 3; i++) {
+      const res = await postJson("/messages", {
+        author,
+        text: `datepager marker ${i}`,
+      });
+      assert.strictEqual(res.status, 201);
+      const body = await res.json();
+      created.push(body);
+      if (i === 0) firstCreatedAt = body.createdAt;
+      await postJson("/messages", {
+        author: "DatePagerBob",
+        text: `datepager marker other ${i}`,
+      });
+    }
+
+    // since just before the first message includes all three of Alice's;
+    // the header must report the filtered count, not the store total.
+    const justBefore = new Date(Date.parse(firstCreatedAt) - 1).toISOString();
+    const firstPage = await fetch(
+      `${baseUrl}/messages?author=${author}&since=${encodeURIComponent(justBefore)}&limit=2&offset=0`,
+    );
+    assert.strictEqual(firstPage.status, 200);
+    assert.strictEqual(firstPage.headers.get("x-total-count"), "3");
+    assert.deepStrictEqual(
+      (await firstPage.json()).map((m: { id: string }) => m.id),
+      [created[0].id, created[1].id],
+    );
+
+    const secondPage = await fetch(
+      `${baseUrl}/messages?author=${author}&since=${encodeURIComponent(justBefore)}&limit=2&offset=2`,
+    );
+    assert.strictEqual(secondPage.headers.get("x-total-count"), "3");
+    assert.deepStrictEqual(
+      (await secondPage.json()).map((m: { id: string }) => m.id),
+      [created[2].id],
+    );
+  });
+
   // --- ?q= query language ---
   async function getQ(q: string, extra = "") {
     const res = await fetch(`${baseUrl}/messages?q=${encodeURIComponent(q)}${extra}`);
